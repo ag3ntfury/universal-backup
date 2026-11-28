@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "universal-backup"
-version = "0.5.1"
-description = "Verified, scheduled backups for Linux desktops and servers"
+version = "0.6.0"
+description = "Universal content-addressed incremental backups for Linux and Termux CLI"
 readme = "README.md"
 requires-python = ">=3.10"
 license = {file = "LICENSE"}

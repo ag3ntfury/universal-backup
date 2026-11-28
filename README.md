@@ -1,128 +1,140 @@
 # Universal Backup
 
-**A local-first, SHA-256-verified backup manager for Linux.**
+Universal Backup is a Linux desktop and command-line backup tool built around a shared SHA-256 content-addressed repository. The desktop edition provides a GUI **and** the CLI. Termux runs the CLI only; the desktop GUI is intentionally disabled there. A native Android app is not part of this release.
 
-Universal Backup creates independent backup jobs, watches for configured storage devices and Android phones (ADB), schedules backups, stores versioned snapshots, and verifies stored content. The desktop edition includes a simple job dashboard and optional GNOME desktop prompts/notifications.
+## Core behaviour in v0.6.0
 
-> **Project status: Alpha (v0.5.1).** The backup engine and scheduler have automated regression tests, but this is not yet a mature disaster-recovery product. Test with disposable data first. Do not rely on it as your only backup. Full-system imaging, MTP, wireless ADB pairing, cloud destinations, encryption-at-rest, and automatic retention are not supported.
+- Local Linux folders and Android shared storage through ADB use the same inventory and backup engine.
+- Termux uses a CLI-only filesystem provider and the same backup engine.
+- A repository-level SQLite index accelerates lookup, while versioned JSON manifests remain the restore authority and can rebuild the index.
+- Identical content is stored once per repository, even when referenced by different filenames, source folders, jobs or supported devices.
+- Each manifest retains every original path and file metadata, so restore recreates duplicate paths as separate files.
+- Android devices with `find`, `stat`, `sha256sum` and `mktemp` are inventoried on-device. Only content missing from the destination repository is pulled over ADB.
+- Older Android shells without the required inventory commands use a safe full-folder ADB pull fallback; the common object engine still deduplicates the resulting content.
+- ADB pulls preserve source timestamps and permissions. Android MediaStore `.pending-<number>-...` files are excluded.
+- Unchanged snapshots are reused instead of creating a new version. A changed source mapping, path, content, directory structure or relevant metadata produces a new snapshot.
+- Backup objects are immutable and read-only. `Latest` is a hard-link view where supported, reducing duplicate storage.
+- Destination filesystem UUID checks, nested-mount checks, worker locking and disabled-job guards are retained.
 
-## What works
+## Desktop and Termux interfaces
 
-- Multiple independent YAML backup jobs.
-- Multiple local source folders per job.
-- Destination selection by filesystem UUID, not a volatile `/dev/sdX` name.
-- Android shared-storage source staging through an authorised ADB connection.
-- Versioned content-addressed backup storage using SHA-256.
-- Post-backup verification and restore without overwriting existing files.
-- Prompt or automatic scheduling; one worker at a time.
-- Persistent scheduler state, interrupted-job recovery, and exclusive daemon/worker locks.
-- Debounced USB/storage and authorised ADB device monitoring.
-- Conservative worker CPU, I/O and memory controls when supported by the user's systemd session.
-- Optional Tk desktop dashboard, systemd user service, and desktop notifications.
+### Desktop Linux
 
-## Requirements
-
-Supported target: Ubuntu 24.04 LTS or newer (and compatible Linux distributions).
-
-- Python 3.10+
-- `python3-venv`
-- `lsblk`, `findmnt`, and `udevadm` (normally supplied by Ubuntu's `util-linux` and `udev` packages)
-- `adb` only for Android phone sources
-- `python3-tk` for the desktop dashboard
-- `zenity` and `libnotify-bin` for desktop prompts and notifications
-- A systemd user session for managed background scheduling and worker resource scopes
-
-On Ubuntu, optional desktop/Android dependencies can be installed with:
+Use the desktop GUI:
 
 ```bash
-sudo apt update && sudo apt install python3-venv python3-tk zenity libnotify-bin adb
+universal-backup ui
 ```
 
-## Install (recommended)
-
-Clone the repository and run the installer as your normal desktop user. **Do not use sudo.**
+The desktop app also supports the full CLI:
 
 ```bash
-git clone https://github.com/YOUR_GITHUB_USERNAME/universal-backup.git
-cd universal-backup
-./install.sh
-```
-
-The installer copies the application into `~/.local/share/universal-backup/source/`, installs it non-editably into an isolated Python environment, installs a systemd **user** service and adds an Applications-menu launcher. You can move or delete the original extracted download after installation. It does not start the scheduler, create a backup job, mount a drive, or modify existing backup archives.
-
-Open **Universal Backup** from the Applications menu. Select **Add backup job**, choose a source folder and a mounted destination drive, set the backup frequency, and choose automatic or confirmation mode. Then select **Enable scheduler** when ready. Enabling the scheduler also enables it for future desktop logins; **Pause scheduler** stops and disables it.
-
-The desktop dashboard shows mounted storage and authorised ADB devices, job status, last attempt details and errors. You can add, edit, enable, disable and remove job profiles. The running scheduler checks for profile changes on each polling cycle, so edits are picked up without restarting the service or interrupting a backup. Detailed percentage progress and restore controls are not yet available. The job wizard creates local-folder jobs. Advanced Android ADB jobs can be configured with the examples in `config/examples/` and edited in the jobs folder.
-
-## Command-line use
-
-After installation:
-
-```bash
+universal-backup --help
 universal-backup devices
-universal-backup validate ~/.config/universal-backup/jobs/my-job.yaml
-universal-backup tick --config-dir ~/.config/universal-backup/jobs
-universal-backup daemon --config-dir ~/.config/universal-backup/jobs
+universal-backup validate /path/to/job.yaml
+universal-backup run /path/to/job.yaml
+universal-backup daemon
+universal-backup monitor --prompt
+universal-backup verify /path/to/backup-set
+universal-backup restore /path/to/backup-set V000001 /path/to/new-restore-directory
 ```
 
-The desktop service can also be controlled with:
+The Android connection prompt opens a small terminal window with **YES / NO / SKIP 15 MIN**. YES opens the desktop job editor with the detected Android serial selected. NO cancels setup and uses the configured decline reminder. SKIP suppresses the prompt for the configured skip duration (15 minutes by default). Once an Android job is saved, first-time setup prompts stop for that serial; recurring backup prompts are handled by the scheduler.
+
+### Termux
+
+Termux is CLI-only in this release:
 
 ```bash
-systemctl --user status universal-backup.service
-systemctl --user enable --now universal-backup.service
-systemctl --user disable --now universal-backup.service
-journalctl --user -u universal-backup.service -f
+universal-backup --help
+universal-backup devices
+universal-backup validate ./phone-job.yaml
+universal-backup run ./phone-job.yaml
 ```
 
-## Backup job model
+There is no Termux dashboard and no native Android app. A job with `source.type: termux` is accepted only when the command is running inside Termux. A `source.type: local` job also selects the Termux filesystem provider automatically when it detects the Termux environment.
 
-Each YAML file is one job. See [`config/examples/documents-backup.yaml`](config/examples/documents-backup.yaml) and [`config/examples/android-phone-backup.yaml`](config/examples/android-phone-backup.yaml). A job specifies:
+Termux destination discovery still uses the project's filesystem-UUID destination model. The destination must appear as an eligible mounted filesystem to `lsblk`; path-only Android shared-storage destinations that do not expose a filesystem UUID are not supported by this release. Use a mounted, identifiable backup filesystem. This restriction is explicit rather than silently treating an arbitrary directory as a safe removable destination.
 
-- a unique `id` and human-readable `name`;
-- one or more source entries;
-- destination filesystem UUID and a relative folder path on that filesystem;
-- interval from 30 minutes to 30 days;
-- `prompt` or `auto` scheduling mode;
-- mandatory SHA-256 integrity and post-backup verification.
+## Repository layout
 
-Use `prompt` for confirmation before each due backup. Under the desktop service, Universal Backup uses a Zenity dialog; in a terminal it asks interactively. If no graphical prompt is available, the job is safely declined rather than silently started. `auto` starts when due and when all required sources and the destination are present.
+Each destination filesystem has one default shared repository, configured relative to the mountpoint:
 
-## Safety model and limitations
-
-- Device discovery is read-only. Universal Backup does not format or mount drives.
-- A destination is matched by filesystem UUID and system filesystems are rejected.
-- Destination paths must be relative and are checked not to escape the mounted filesystem.
-- Only one worker runs at a time for a scheduler state file.
-- A job is marked successful only after the engine completes; interrupted jobs return to pending.
-- Restore refuses to overwrite existing destination files.
-- There is no automatic pruning in this release. Backup versions can consume substantial space.
-- Android access is limited to storage exposed through ADB shared storage; private app data is not accessible.
-- Resource ceilings depend on systemd user-scope support. The fallback lowers CPU/I/O priority but cannot enforce a memory ceiling.
-- The current engine is not a full-system image tool and does not guarantee application-consistent snapshots of live databases or virtual machines.
-- No encryption-at-rest is provided. Use encrypted storage if the backup contains sensitive information.
-
-## Uninstall
-
-```bash
-./uninstall.sh
+```text
+<destination-mount>/
+├── .universal-backup/
+│   └── repository/
+│       ├── .universal-backup-repository.json
+│       ├── backup-index.sqlite3
+│       ├── backup-sets.json
+│       └── Objects/
+│           ├── 1a/
+│           └── ...
+└── <destination.path>/
+    ├── Versions/
+    │   ├── V000001/manifest.json
+    │   └── ...
+    └── Latest/   # read-only browseable hard-link view where supported
 ```
 
-This removes the app environment, launcher and user service, while preserving job profiles and scheduler state. It does not delete backup archives. To additionally remove profiles/state, use `./uninstall.sh --purge-config` and confirm the prompt. Backup archives are never removed by the uninstaller.
+Jobs on the same destination filesystem share the same default repository and can reuse identical content. Separate destination filesystems have separate repositories. The SQLite database is an index, not the only copy of backup metadata. Manifests are authoritative; `backup-sets.json` registers the manifests needed to rebuild the index.
 
-## Development and tests
+`Latest` is read-only. Do not edit files inside it. Edit the original source and make another backup. Restores create normal independent files with the recorded paths and metadata.
 
-```bash
-python3 -m venv .venv && source .venv/bin/activate
-pip install -e .
-python -m unittest discover -s tests -v
+## Example job
+
+```yaml
+id: documents-backup
+name: Documents Backup
+enabled: true
+source:
+  type: local
+  entries:
+    - name: documents
+      path: /path/to/your/Documents
+    - name: downloads
+      path: /path/to/your/Downloads
+destination:
+  device:
+    type: storage
+    identifier_type: filesystem_uuid
+    uuid: REPLACE_WITH_DESTINATION_FILESYSTEM_UUID
+  path: Backups/Documents
+  repository: .universal-backup/repository
+schedule:
+  interval: 1d       # examples: 30m, 6h, 1d, 7d, once
+  mode: prompt       # prompt or auto
+  skip_reminder: 15m
+  decline_reminder: 1d
+backup:
+  integrity: sha256
+  verify_after_backup: true
+  automatic_pruning: false
 ```
 
-See [`CONTRIBUTING.md`](CONTRIBUTING.md) for development guidelines and [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for component boundaries.
+For one-time scheduling use `interval: once`. After the first successful backup, the scheduler does not automatically prompt or run that job again. A manual run remains possible with `--force` or the desktop **Run now** action. A declined one-time job can be offered again after `decline_reminder` until it has completed once.
 
-## Security reports
+For Android, set `source.type: android`, `source.device_id` to the ADB serial, and provide `entries` containing unique names and absolute shared-storage paths, for example `/storage/emulated/0/DCIM/Camera`. Android private app data is not accessible through this ADB shared-storage provider.
 
-Please do not publish sensitive security reports as public issues. Until a dedicated security contact is configured, open a private vulnerability report through GitHub's repository security advisory feature when available.
+## Install or upgrade
 
-## License
+The ZIP supplied with this release is an overlay update. It contains the complete `universal_backup/` package, tests, packaging helpers and documentation. It does not delete your existing project files or backup data.
 
-MIT. See [`LICENSE`](LICENSE).
+1. Extract the ZIP into your existing project directory so the included files replace their old counterparts.
+2. Reinstall the project into the same virtual environment used by your installed CLI. For the common user installation layout:
+
+   ```bash
+   cd ~/universal-backup
+   ~/.local/share/universal-backup/venv/bin/pip install -e .
+   ```
+
+   This matters when the project `.venv` and the installed application venv are different environments.
+3. Compile and run the regression suite:
+
+   ```bash
+   python -m compileall -q universal_backup tests
+   python -m unittest discover -s tests -q
+   ```
+4. Validate your existing job YAML files before running any backup.
+
+See [`docs/UNIVERSAL-BACKUP-v0.6.0.md`](docs/UNIVERSAL-BACKUP-v0.6.0.md) for the full upgrade and operational guide.

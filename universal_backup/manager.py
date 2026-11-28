@@ -5,8 +5,8 @@ import subprocess
 from pathlib import Path
 
 from .devices import DeviceInventory, match_destination, match_android_source
-from .engine import backup
-from .android import stage_adb_sources
+from .engine import backup_inventory
+from .providers import provider_for_source
 
 
 def _findmnt_filesystem(path, runner):
@@ -163,17 +163,77 @@ def _destination_root(mountpoint, relative_path, expected_uuid, runner):
     return resolved_root
 
 
+
+
+
+def _android_staging_parent(mountpoint, expected_uuid, runner):
+    """Create and validate private destination-backed staging on the chosen drive.
+
+    The staging directory is a sibling of the configured backup tree, not a
+    child of Objects, Versions, or Latest. It is used by remote providers for
+    full-pull fallback and by the common engine for verified new-object staging.
+    """
+    mountpoint = Path(mountpoint).resolve(strict=True)
+    parent = mountpoint / ".universal-backup-staging"
+    if parent.is_symlink():
+        raise RuntimeError("Android staging directory must not be a symbolic link")
+
+    created = False
+    if not parent.exists():
+        try:
+            parent.mkdir(mode=0o700)
+            created = True
+        except FileExistsError:
+            pass
+        except OSError as exc:
+            raise RuntimeError(f"cannot create Android staging directory: {parent}") from exc
+
+    try:
+        if parent.is_symlink() or not parent.is_dir():
+            raise RuntimeError("Android staging path is not a safe directory")
+
+        resolved = parent.resolve(strict=True)
+        os.chmod(resolved, 0o700)
+        parent_stat = os.stat(resolved)
+        mount_stat = os.stat(mountpoint)
+        if resolved.parent != mountpoint:
+            raise RuntimeError("Android staging directory escapes the selected destination filesystem")
+        if parent_stat.st_uid != os.getuid() or parent_stat.st_mode & 0o077:
+            raise RuntimeError("Android staging directory must be owned by this user and private (mode 0700)")
+        if parent_stat.st_dev != mount_stat.st_dev:
+            raise RuntimeError("Android staging directory is not on the selected destination filesystem")
+
+        actual_target, actual_uuid = _findmnt_filesystem(resolved, runner)
+        if actual_target != mountpoint:
+            raise RuntimeError("Android staging directory is covered by a nested mount")
+        if actual_uuid.casefold() != str(expected_uuid).casefold():
+            raise RuntimeError("Android staging filesystem UUID does not match the configured destination")
+        _reject_nested_mounts(mountpoint, resolved, runner)
+        return resolved
+    except Exception:
+        if created:
+            try:
+                parent.rmdir()
+            except OSError:
+                pass
+        raise
+
+
 class JobManager:
     def __init__(self, state, inventory=None, mount_runner=None):
         self.state = state
         self.inventory = inventory if inventory is not None else DeviceInventory()
         self.mount_runner = mount_runner if mount_runner is not None else subprocess.run
 
-    def evaluate(self, jobs, devices, at=None):
+    def evaluate(self, jobs, devices, at=None, *, force=False):
         result = []
         for job in jobs:
+            # Config-loaded jobs always carry a boolean enabled flag. The True
+            # fallback preserves compatibility with internal/test job objects.
+            if job.get("enabled", True) is False:
+                continue
             status = self.state.status(job, at)
-            if not status["due"]:
+            if not force and not status["due"]:
                 continue
             dest = match_destination(job, devices)
             source_device = match_android_source(job, devices) if job["source"]["type"] == "android" else True
@@ -182,7 +242,7 @@ class JobManager:
                 missing.append("destination")
             if source_device is None:
                 missing.append("source")
-            if job["source"]["type"] == "local":
+            if job["source"]["type"] in ("local", "termux"):
                 for entry in job["source"]["entries"]:
                     source_path = Path(entry["path"]).expanduser()
                     if not source_path.is_dir() or source_path.is_symlink():
@@ -199,8 +259,12 @@ class JobManager:
             raise RuntimeError("job is not ready")
 
         job = decision["job"]
+        if job.get("enabled", True) is False:
+            raise RuntimeError("job is disabled")
+
         mount_fd = None
-        stage = None
+        staging_parent = None
+        provider = None
         try:
             expected_uuid = job["destination"]["device"]["uuid"]
 
@@ -228,20 +292,45 @@ class JobManager:
             root = _destination_root(
                 mount, job["destination"]["path"], expected_uuid, self.mount_runner
             )
+            repository_relative = job["destination"].get(
+                "repository", ".universal-backup/repository"
+            )
+            repository_root = _destination_root(
+                mount, repository_relative, expected_uuid, self.mount_runner
+            )
+            if root == repository_root or root in repository_root.parents or repository_root in root.parents:
+                raise RuntimeError("backup set path and shared repository path must not overlap")
 
-            if job["source"]["type"] == "android":
-                stage, sources = stage_adb_sources(job["source"]["device_id"], job["source"]["entries"])
-            else:
-                sources = [(entry["name"], Path(entry["path"]).expanduser()) for entry in job["source"]["entries"]]
-
-            version = backup(sources, root, job["id"])
+            # Every source type feeds the same inventory/object engine. The
+            # provider only knows how to scan and fetch its own source medium.
+            staging_parent = _android_staging_parent(mount, expected_uuid, self.mount_runner)
+            provider = provider_for_source(job["source"], staging_parent=staging_parent)
+            inventory_data = provider.inventory()
+            version = backup_inventory(
+                provider.manifest_sources(), root, job["id"], inventory_data,
+                provider.fetch_file,
+                object_root=repository_root,
+                staging_parent=staging_parent,
+                legacy_object_roots=(root,),
+                remote_sources=provider.remote,
+            )
             self.state.success(job["id"])
             return version
         except Exception as exc:
             self.state.failure(job["id"], exc)
             raise
         finally:
-            if stage:
-                shutil.rmtree(stage, ignore_errors=True)
+            if provider is not None:
+                try:
+                    provider.close()
+                except Exception:
+                    pass
+            if staging_parent:
+                # Remove the shared parent only when it is empty. If another
+                # transfer is using it, leave it in place.
+                try:
+                    staging_parent.rmdir()
+                except OSError:
+                    pass
             if mount_fd is not None:
                 os.close(mount_fd)

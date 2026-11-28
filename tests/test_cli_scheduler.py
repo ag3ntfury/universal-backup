@@ -69,3 +69,14 @@ backup: {integrity: sha256, verify_after_backup: true}
             config.write_text("not: [valid")
             previous = [{"id": "known-good"}]
             self.assertEqual(_reload_jobs(td, previous), previous)
+
+class PromptResetCliTests(unittest.TestCase):
+    def test_prompt_reset_honours_custom_state_file(self):
+        import json
+        from universal_backup.cli import main
+        with tempfile.TemporaryDirectory() as td:
+            state_path = Path(td) / "custom-prompts.json"
+            state_path.write_text(json.dumps({"schema": 1, "devices": {"SERIAL": {"configured": True}}}))
+            self.assertEqual(main(["prompt-reset", "--serial", "SERIAL", "--state-file", str(state_path)]), 0)
+            data = json.loads(state_path.read_text())
+            self.assertNotIn("SERIAL", data["devices"])

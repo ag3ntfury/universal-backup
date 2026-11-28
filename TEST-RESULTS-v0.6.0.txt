@@ -1,0 +1,36 @@
+Universal Backup v0.6.0 — verification report
+
+Source: universal-backup-v0.6.0-work
+
+Python compileall: PASS
+Command: python -m compileall -q universal_backup tests
+
+Unit/integration test suite: PASS
+Command: python -m unittest discover -s tests -q
+Result: 136 tests passed
+
+CLI version: PASS
+Command: python -m universal_backup.cli --version
+Output: Universal Backup 0.6.0
+
+CLI help: PASS
+Commands include devices, validate, run, tick, daemon, ui, monitor,
+prompt-reset, index-rebuild, verify, restore, and internal worker commands.
+
+Shell syntax: PASS
+Commands:
+  bash -n packaging/install-user-services.sh
+  bash -n packaging/uninstall-user-services.sh
+
+Systemd templates: PASS
+Generated units were validated with systemd-analyze verify using a test executable path.
+
+Python wheel build: PASS
+Command: python -m pip wheel --no-deps --no-build-isolation .
+Built: universal_backup-0.6.0-py3-none-any.whl
+
+Live hardware test: NOT PERFORMED IN THIS BUILD ENVIRONMENT
+The Pixel 6a previously confirmed `sha256sum`, `stat -c`, and `adb pull -a -p` manually. The packaged full remote inventory script still needs a live small-folder test after installation.
+
+No live backup was run. No user data, existing backup repositories, configuration files,
+or scheduler state were modified while building this package.

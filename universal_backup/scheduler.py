@@ -16,7 +16,7 @@ def parse_interval(value, minimum=1800):
     amount, unit = int(match.group(1)), match.group(2).lower()
     seconds = amount * {"m": 60, "h": 3600, "d": 86400, "w": 604800, "mo": 2592000}[unit]
     if seconds < minimum or seconds > 30 * 86400:
-        raise ValueError("interval must be 30 minutes to 30 days")
+        raise ValueError(f"interval must be at least {minimum} seconds and no more than 30 days")
     return timedelta(seconds=seconds)
 
 
@@ -87,11 +87,17 @@ class SchedulerState:
         at = at or now()
         record = self.record(job["id"])
         last = datetime.fromisoformat(record["last_success"]) if record["last_success"] else None
-        due_at = last + parse_interval(job["schedule"]["interval"]) if last else at
+        interval = str(job["schedule"].get("interval", "1d")).strip().lower()
+        if interval == "once":
+            due_at = None
+            interval_due = last is None
+        else:
+            due_at = last + parse_interval(interval) if last else at
+            interval_due = at >= due_at
         skip = datetime.fromisoformat(record["skip_until"]) if record["skip_until"] else None
         declined = datetime.fromisoformat(record["declined_until"]) if record.get("declined_until") else None
         running = record.get("running")
-        due = (at >= due_at or record["pending"]) and not (skip and at < skip) and not (declined and at < declined)
+        due = (interval_due or record["pending"]) and not (skip and at < skip) and not (declined and at < declined)
         return {"due": bool(due and not running), "due_at": due_at, "last_success": last,
                 "pending": record["pending"], "running": running}
 
@@ -102,7 +108,7 @@ class SchedulerState:
         return until
 
     def denied(self, job_id, interval=None, at=None):
-        delay = parse_interval(interval) if interval else timedelta(days=1)
+        delay = parse_interval(interval, 60) if interval else timedelta(days=1)
         self.record(job_id).update(last_result="denied", declined_until=((at or now()) + delay).isoformat())
         self.save()
 
@@ -141,6 +147,13 @@ class SchedulerState:
         self.record(job_id).update(
             pending=True, running=None, last_result="failed", last_error=str(error)[:500]
         )
+        self.save()
+
+    def disabled(self, job_id):
+        """Clear an in-flight marker when a profile is disabled before execution."""
+        record = self.record(job_id)
+        record.update(pending=True, running=None, last_result="disabled", last_error=None)
+        # Keep pending=True so a later re-enable can run the skipped backup.
         self.save()
 
     def pending(self, job_id):

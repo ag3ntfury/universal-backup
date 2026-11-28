@@ -5,7 +5,7 @@ Universal Backup is split into a core scheduler/engine and optional desktop surf
 - `config.py`: validates job YAML and discovers enabled jobs.
 - `devices.py` and `device_monitor.py`: read-only storage/ADB inventory and debounced device events.
 - `scheduler.py`: persistent due/pending/running state, atomic writes and interrupted-job recovery.
-- `manager.py`: evaluates jobs and coordinates source staging plus engine execution.
+- `manager.py`: evaluates jobs, validates the destination filesystem, stages Android ADB sources on that same filesystem in a hidden temporary workspace, and coordinates engine execution.
 - `engine.py`: versioned content-addressed backup, verification and restore.
 - `resource_limits.py`: worker resource policy and systemd-scope launcher.
 - `cli.py`: command-line interface and resident scheduler.

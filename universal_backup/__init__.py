@@ -1,2 +1,2 @@
-"""Universal Backup: verified, scheduled backups for Linux."""
-__version__ = "0.5.1"
+"""Universal Backup package."""
+__version__ = "0.6.0"

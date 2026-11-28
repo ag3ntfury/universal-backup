@@ -1,17 +1,15 @@
 [Unit]
-Description=Universal Backup scheduler
+Description=Universal Backup multi-job scheduler
 After=graphical-session.target
+PartOf=graphical-session.target
 
 [Service]
 Type=simple
-Environment=UNIVERSAL_BACKUP_DESKTOP=1
 Environment=PYTHONUNBUFFERED=1
-ExecStart=@VENV@/bin/universal-backup daemon --config-dir @CONFIG_DIR@ --state-file @STATE_FILE@ --poll-interval 5
+Environment=UNIVERSAL_BACKUP_DESKTOP=1
+ExecStart=@UB_BIN@ daemon --config-dir %h/.config/universal-backup/jobs --state-file %h/.local/state/universal-backup/scheduler.json --poll-interval 5
 Restart=on-failure
 RestartSec=5
-Nice=10
-KillSignal=SIGTERM
-TimeoutStopSec=30
 
 [Install]
-WantedBy=default.target
+WantedBy=graphical-session.target

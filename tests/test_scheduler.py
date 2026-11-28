@@ -1,7 +1,7 @@
 import tempfile,unittest
 from pathlib import Path
 from datetime import datetime,timedelta,timezone
-from universal_backup.scheduler import SchedulerState
+from universal_backup.scheduler import SchedulerState, parse_interval
 JOB={"id":"j","schedule":{"interval":"1d"}}
 class Tests(unittest.TestCase):
  def test_first_due(self):
@@ -70,3 +70,19 @@ class RecoveryTests(unittest.TestCase):
    state=SchedulerState(path)
    self.assertEqual(state.data["schema"], 2)
    self.assertIsNone(state.record("j")["running"])
+
+
+class OneTimeScheduleTests(unittest.TestCase):
+ def test_once_is_due_until_first_success_then_stays_not_due(self):
+  with tempfile.TemporaryDirectory() as d:
+   state=SchedulerState(Path(d)/"state.json")
+   job={"id":"one-time","schedule":{"interval":"once"}}
+   now_at=datetime(2026,1,1,tzinfo=timezone.utc)
+   self.assertTrue(state.status(job,now_at)["due"])
+   state.success("one-time",now_at)
+   self.assertFalse(state.status(job,now_at+timedelta(days=365))["due"])
+   state.pending("one-time")
+   self.assertTrue(state.status(job,now_at+timedelta(days=365))["due"])
+
+ def test_minute_intervals_can_be_used_for_reminders(self):
+  self.assertEqual(parse_interval("1m",60),timedelta(minutes=1))

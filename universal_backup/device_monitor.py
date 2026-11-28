@@ -94,7 +94,7 @@ class DeviceMonitor:
         except OSError:
             return None
 
-    def watch(self, callback, emit_initial=True):
+    def watch(self, callback, emit_initial=True, tick_callback=None):
         initial = self.inventory.all()
         tracker = DebouncedInventory(initial, self.confirmations)
         if emit_initial:
@@ -122,6 +122,8 @@ class DeviceMonitor:
                     events = tracker.update(self.inventory.all())
                     for event, device in events:
                         callback(event, device)
+                    if tick_callback is not None:
+                        tick_callback(list(tracker.stable.values()))
                     last_scan = now
         finally:
             if process:

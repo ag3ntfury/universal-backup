@@ -21,6 +21,10 @@ def ask(job_name: str) -> str:
         f"--text=The backup job '{job_name}' is due. Start it now?",
         "--ok-label=Back up", "--cancel-label=Don't back up", "--extra-button=Skip 15 minutes",
     ], text=True, capture_output=True)
+    # Zenity's --extra-button returns the extra button label on stdout;
+    # it may also use exit code 0, so inspect stdout before treating 0 as YES.
+    if (result.stdout or "").strip().casefold() == "skip 15 minutes":
+        return "skip"
     if result.returncode == 0:
         return "yes"
     if result.returncode == 5:
